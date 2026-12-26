@@ -1,0 +1,24 @@
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -9893,6 +9893,21 @@
+ #if defined(XNU_NATIVE_RAM_BLOCK) && XNU_NATIVE_RAM_BLOCK
+ 	if (!native_ram_block_volume_seed(XNU_OWNER_DATA_VOLUME_UUID, &device, device_path,
+ 	    sizeof(device_path), &base, &size, native_owner_data_seed_sha256)) { error = ENOENT; goto done; }
++	/* The liuqin Data disk must be store-backed before APFS can write to it.
++	 * A seed-only sparse disk can consume the entire kernel zone map. */
++	extern volatile uint32_t native_data_persist_state, native_data_persist_header;
++	extern volatile uint32_t native_data_persist_gpt, native_data_persist_gpt_after;
++	extern volatile uint64_t native_data_persist_first_lba, native_data_persist_pages;
++	uint32_t reset = 0;
++	PE_parse_boot_argn("data-reset", &reset, sizeof(reset));
++	if (native_data_persist_state != (reset == 1 ? 3u : 2u) ||
++	    native_data_persist_gpt || native_data_persist_gpt_after ||
++	    native_data_persist_first_lba != 57799562ULL || native_data_persist_pages != 3670016ULL) {
++		panic("liuqin: Data requires hfs direct mode; state=%u header=%u lba=%llu pages=%llu gpt=%u/%u reset=%u",
++		    native_data_persist_state, native_data_persist_header, native_data_persist_first_lba,
++		    native_data_persist_pages, native_data_persist_gpt, native_data_persist_gpt_after, reset);
++	}
++	kprintf("liuqin: Data direct hfs state=%u reset=%u\n", native_data_persist_state, reset);
+ 	if (!size || size > UINT64_C(0x10000000000) || (size & 4095)) goto done;
+ #else
+ 	device = mdevlookup(0);

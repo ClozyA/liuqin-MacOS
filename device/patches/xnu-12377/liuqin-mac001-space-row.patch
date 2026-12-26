@@ -1,0 +1,36 @@
+diff --git a/bsd/vfs/vfs_subr.c b/bsd/vfs/vfs_subr.c
+--- a/bsd/vfs/vfs_subr.c
++++ b/bsd/vfs/vfs_subr.c
+@@ -13607,6 +13607,32 @@
+ 	}
+ 	return data;
+ }
++
++/* One-line shared-space report for BootLog's [space] row (the values statfs("/") returns). */
++int
++native_owner_space_text(char *buf, size_t size)
++{
++	if (buf == NULL || size == 0 || rootvnode == NULLVP) {
++		return -1;
++	}
++	mount_t rm = native_union_identity(rootvnode->v_mount);
++	if (vfs_update_vfsstat(rm, vfs_context_kernel(), VFS_KERNEL_EVENT) != 0) {
++		return -1;
++	}
++	const struct vfsstatfs *rs = vfs_statfs(rm);
++	mount_t dm = native_owner_data_mount;
++	const struct vfsstatfs *ds = dm != NULL ? vfs_statfs(dm) : NULL;
++	const uint64_t rb = rs->f_bsize ? rs->f_bsize : 4096;
++	const uint64_t db = (ds && ds->f_bsize) ? ds->f_bsize : 4096;
++	int n = snprintf(buf, size,
++	    "root_mib=%llu root_blocks=%llu root_free=%llu root_bsize=%u data_mib=%llu data_blocks=%llu data_free=%llu data_bsize=%u",
++	    (unsigned long long)((rs->f_bavail * rb) >> 20), (unsigned long long)rs->f_blocks,
++	    (unsigned long long)rs->f_bfree, rs->f_bsize,
++	    ds ? (unsigned long long)((ds->f_bavail * db) >> 20) : 0ULL,
++	    ds ? (unsigned long long)ds->f_blocks : 0ULL, ds ? (unsigned long long)ds->f_bfree : 0ULL,
++	    ds ? ds->f_bsize : 0u);
++	return n < 0 ? -1 : 0;
++}
+ #endif /* XNU_TARGET_OS_OSX */
+ 
+ /*

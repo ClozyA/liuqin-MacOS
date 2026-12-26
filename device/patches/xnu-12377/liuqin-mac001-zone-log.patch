@@ -1,0 +1,47 @@
+--- a/osfmk/kern/zalloc.c
++++ b/osfmk/kern/zalloc.c
+@@ -8756,6 +8756,44 @@
+ }
+ 
++#if DEVELOPMENT || DEBUG
++/* Called by the board log writer, never from the allocation path. */
++void liuqin_zone_report(char *out, size_t cap, unsigned round);
++void
++liuqin_zone_report(char *out, size_t cap, unsigned round)
++{
++	zone_t largest = NULL;
++	uint64_t bytes = 0;
++	unsigned tracked = 0;
++	zone_foreach(z) {
++		if (zone_security_config(z).z_kheap_id != KHEAP_ID_KT_VAR ||
++		    zone_elem_inner_size(z) != 4096) {
++			continue;
++		}
++		tracked += z->z_log_on != 0;
++		if (zone_size_wired(z) > bytes) {
++			largest = z;
++			bytes = zone_size_wired(z);
++		}
++	}
++	if (!largest) {
++		return;
++	}
++	size_t used = snprintf(out, cap, "[zone] %s%s wired_KiB=%llu allocated=%u tracked=%u",
++	    zone_heap_name(largest), zone_name(largest), (unsigned long long)(bytes >> 10),
++	    (unsigned)zone_count_allocated(largest), tracked);
++	if (round % 5 || bytes < (64ULL << 20) || !largest->z_log_on || !largest->z_btlog ||
++	    btlog_get_type(largest->z_btlog) != BTLOG_HASH || used >= cap) {
++		return;
++	}
++	vm_address_t bt[BTLOG_MAX_DEPTH];
++	uint32_t len = 0, count = btlog_guess_top(largest->z_btlog, bt, &len);
++	used += snprintf(out + used, cap - used, " top=%u pc=", count);
++	for (uint32_t i = 0; count && i < len && i < BTLOG_MAX_DEPTH && used < cap; i++) {
++		used += snprintf(out + used, cap - used, "%s%llx", i ? "," : "", (unsigned long long)bt[i]);
++	}
++}
++#endif
+ void
+ zone_get_stats(
+ 	zone_t                  zone,
+ 	struct zone_basic_stats *stats)

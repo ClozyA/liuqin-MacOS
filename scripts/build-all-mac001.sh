@@ -1,0 +1,89 @@
+#!/bin/bash
+# Rebuild the complete liuqin macOS 27.3 mac001 image set from a prepared checkout.
+# Full first-time preparation is documented in docs/BUILD-mac001.md.
+# Usage: bash scripts/build-all-mac001.sh            (kernel + payloads + verify + release)
+#        SKIP_METAL=1 bash scripts/build-all-mac001.sh  (reuse existing runtime-wifi addon/trust)
+set -euo pipefail
+source "$(dirname "$0")/../env.sh"
+ROOT="$LIUQIN_MAC"
+OUT="$CORE/out/liuqin/macos-27.3-26C5035r/liuqin_macos27"
+TREE="$OUT/tree"
+RUNTIME="$ROOT/migration/build/runtime-wifi"
+SEED="${DATA_SEED:-$CORE/build/ram-data-14g.dbr}"
+LOG_DIR="$ROOT/logs"
+mkdir -p "$LOG_DIR"
+
+if [ ! -f "$SEED" ]; then
+    echo "missing 14 GiB Data seed: $SEED" >&2
+    echo "Create it first (docs/BUILD-mac001.md step 3)." >&2
+    exit 1
+fi
+
+# First-time tree / IPSW extraction. Safe to repeat: unixnu reuses caches.
+if [ ! -d "$TREE" ]; then
+    ( cd "$CORE"
+      ./unixnu defconfig liuqin_macos27_defconfig -D ../device
+      ./unixnu fetch
+      ./unixnu ipsw fetch
+      ./unixnu tree )
+fi
+
+# First pass only: build the upstream runtime request/default addon, which the custom
+# NativeMetal injection in native-runtime-mac001.py consumes.
+if [ ! -f "$OUT/runtime/desktop-addon.bin" ] || [ ! -f "$OUT/runtime/request.json" ]; then
+    echo "== first-pass kernel/runtime (generates runtime/request.json + desktop-addon.bin) =="
+    ( cd "$CORE" && ./unixnu build kernel -D ../device --data-ramdisk "$SEED" ) \
+        > "$LOG_DIR/build-kernel-bootstrap.log" 2>&1
+fi
+
+if [ "${SKIP_METAL:-0}" != 1 ]; then
+    echo "== NativeMetal plugin =="
+    python3 "$ROOT/migration/scripts/build-native-metal-plugin.py" \
+        --source "$ROOT/migration/drivers/NativeMetal" --target macos27 \
+        --work "$ROOT/migration/build/native-metal-v2-work" --no-seed-cache \
+        --mesa-arm64e "$TREE/build/mesa-tu-macos27" \
+        --mesa-src "$TREE/.cache/mesa-work" \
+        --mesa-host "$TREE/build/mesa-compiler-host" \
+        > "$LOG_DIR/build-native-metal.log" 2>&1
+    echo "== runtime-wifi addon + owner trust =="
+    python3 "$ROOT/scripts/native-runtime-mac001.py" --wireless \
+        > "$LOG_DIR/runtime-wifi.log" 2>&1
+fi
+
+if [ ! -f "$RUNTIME/desktop-addon.bin" ] || [ ! -f "$RUNTIME/owner-trust.bundle" ]; then
+    echo "missing $RUNTIME inputs (run without SKIP_METAL=1 first)" >&2
+    exit 1
+fi
+
+echo "== kernel =="
+( cd "$CORE"
+  ./unixnu build kernel -D ../device \
+    --data-ramdisk "$SEED" \
+    --owner-trust-cache "$RUNTIME/owner-trust.bundle" \
+    --gpu-addon "$RUNTIME/desktop-addon.bin" ) \
+    > "$LOG_DIR/build-kernel.log" 2>&1 || { tail -40 "$LOG_DIR/build-kernel.log"; exit 1; }
+
+# Root image is only needed if missing; it is generated from the IPSW OS volume.
+if [ ! -f "$OUT/userdata/userdata-root.img" ]; then
+    echo "== root image (SHNGROOT) =="
+    ( cd "$CORE" && ./unixnu build userdata -D ../device ) > "$LOG_DIR/build-userdata.log" 2>&1
+    python3 "$ROOT/scripts/make-hfs-simg-mac001.py" > "$LOG_DIR/make-hfs-simg.log" 2>&1
+fi
+
+echo "== payloads (main + init) =="
+for variant in main init; do
+    extra=()
+    [ "$variant" = init ] && extra=(--kernel-arg data-reset=1)
+    ( cd "$CORE" && ./unixnu build payload -D ../device \
+        --data-ramdisk "$SEED" \
+        --owner-trust-cache "$RUNTIME/owner-trust.bundle" \
+        --gpu-addon "$RUNTIME/desktop-addon.bin" \
+        --unique-chip-id 0x4c51000000000001 "${extra[@]}" ) \
+        > "$LOG_DIR/payload-$variant.log" 2>&1 || { tail -30 "$LOG_DIR/payload-$variant.log"; exit 1; }
+    bash "$ROOT/scripts/build-payload-variant-mac001.sh" "$variant" >> "$LOG_DIR/payload-$variant.log" 2>&1
+done
+
+echo "== verify + release =="
+python3 "$ROOT/scripts/verify-hfs-mac001.py"
+python3 "$ROOT/scripts/make-release-mac001.py"
+echo "done: $ROOT/images/shim-boot-liuqin-mac001*.img"

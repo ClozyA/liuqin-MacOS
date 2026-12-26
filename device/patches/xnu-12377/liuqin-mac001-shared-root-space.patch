@@ -1,0 +1,104 @@
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -8333,6 +8333,8 @@
+ volatile int native_owner_data_stage = 0;
+ volatile int native_owner_data_readonly = -1;
+ volatile dev_t native_owner_data_device = NODEV;
++/* macOS owner Data APFS mount: the root volume's space query reports this mount's shared free space (vfs_subr.c). */
++mount_t native_owner_data_mount;
+ uint64_t native_owner_data_seed_base, native_owner_data_seed_size;
+ uint8_t native_owner_data_seed_sha256[32];
+ char native_owner_data_device_path[64];
+@@ -9959,7 +9961,10 @@
+ 	native_owner_data_readonly = (vfs_flags(data_mount) & MNT_RDONLY) != 0;
+ 	if (actual != device || (vfs_flags(data_mount) & MNT_RDONLY) ||
+ 	    strcmp(vfs_statfs(data_mount)->f_fstypename, "apfs")) error = EINVAL;
+-	if (!error) native_owner_data_stage = 4;
++	if (!error) {
++		native_owner_data_mount = data_mount;
++		native_owner_data_stage = 4;
++	}
+ 	lq_stage_set(224);
+ 	kprintf("lqtrace: macOS Data firmlinks enter\n");
+ 	if (!error) error = native_owner_data_firmlinks(vfs_context_current());
+--- a/bsd/vfs/vfs_subr.c
++++ b/bsd/vfs/vfs_subr.c
+@@ -7694,6 +7694,22 @@
+ 	if (VFSATTR_IS_SUPPORTED(&va, f_fssubtype)) {
+ 		mp->mnt_vfsstat.f_fssubtype = va.f_fssubtype;
+ 	}
++#if XNU_TARGET_OS_OSX
++	{
++		/* The sealed root volume and the owner Data volume are two APFS containers here but one system partition to
++		 * macOS: a real Mac reports their shared container free space at "/", and apps (WeChat, installers) refuse to
++		 * run with the root image's 500 MB free instead of Data's. Report the combined blocks with Data's free space. */
++		extern mount_t native_owner_shared_space_mount(mount_t);
++		mount_t shared = native_owner_shared_space_mount(mp);
++		if (shared != NULL && vfs_update_vfsstat(shared, ctx, VFS_KERNEL_EVENT) == 0) {
++			const struct vfsstatfs *ds = &shared->mnt_vfsstat;
++			mp->mnt_vfsstat.f_blocks += ds->f_blocks;
++			mp->mnt_vfsstat.f_bfree = ds->f_bfree;
++			mp->mnt_vfsstat.f_bavail = ds->f_bavail;
++			mp->mnt_vfsstat.f_bused = mp->mnt_vfsstat.f_blocks - mp->mnt_vfsstat.f_bfree;
++		}
++	}
++#endif
+ 
+ 	return 0;
+ }
+@@ -13568,6 +13584,28 @@
+ 		return top;
+ 	}
+ 	return mp;
++}
++
++/*
++ * The owner Data APFS mount whose free space the root volume reports (liuqin: the OS image and the store-backed Data
++ * seed are separate APFS containers, unlike one Mac container split into system and Data volumes). Returns NULL for
++ * every other mount, and while the Data mount is not up yet.
++ */
++extern mount_t native_owner_data_mount;
++mount_t
++native_owner_shared_space_mount(mount_t mp)
++{
++	mount_t data = native_owner_data_mount;
++	if (mp == NULL || data == NULL || mp == data || rootvnode == NULLVP) {
++		return NULL;
++	}
++	if (mp != native_union_identity(rootvnode->v_mount)) {
++		return NULL;
++	}
++	if (strcmp(data->mnt_vfsstat.f_fstypename, "apfs") != 0) {
++		return NULL;
++	}
++	return data;
+ }
+ #endif /* XNU_TARGET_OS_OSX */
+ 
+--- a/bsd/vfs/vfs_attrlist.c
++++ b/bsd/vfs/vfs_attrlist.c
+@@ -1133,6 +1133,24 @@
+ 		if (error != 0) {
+ 			VFS_DEBUG(ctx, vp, "ATTRLIST - ERROR: MAC framework returned %d", error);
+ 			goto out;
++		}
++#endif
++#if XNU_TARGET_OS_OSX
++		{
++			/* Same shared space as statfs (vfs_subr.c native_owner_shared_space_mount): the root volume's capacity
++			 * is the OS image plus the owner Data container and its free blocks come from Data. */
++			extern mount_t native_owner_shared_space_mount(mount_t);
++			mount_t shared = native_owner_shared_space_mount(mnt);
++			if (shared != NULL && VFSATTR_IS_SUPPORTED(&vs, f_blocks) && VFSATTR_IS_SUPPORTED(&vs, f_bfree) &&
++			    VFSATTR_IS_SUPPORTED(&vs, f_bavail) && vfs_update_vfsstat(shared, ctx, VFS_KERNEL_EVENT) == 0) {
++				const struct vfsstatfs *ds = &shared->mnt_vfsstat;
++				vs.f_blocks += ds->f_blocks;
++				vs.f_bfree = ds->f_bfree;
++				vs.f_bavail = ds->f_bavail;
++				if (VFSATTR_IS_SUPPORTED(&vs, f_bused)) {
++					vs.f_bused = vs.f_blocks - vs.f_bfree;
++				}
++			}
+ 		}
+ #endif
+ 		/*

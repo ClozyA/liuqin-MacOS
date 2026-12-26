@@ -1,0 +1,285 @@
+diff --git a/board.toml b/board.toml
+index 77c7cca..812db53 100644
+--- a/board.toml
++++ b/board.toml
+@@ -10,12 +10,16 @@ description = "Xiaomi Pad 6 Pro (liuqin, SM8475, 8GB/128GB)"
+ kit = "sheng"
+ 
+ [userdata]
+-# Measured on this 8GB + 128GB Xiaomi Pad 6 Pro (liuqin) via adb (2026-12-17):
+-#   logical-block-size = 0x1000 (4096 bytes)
+-#   /dev/block/sda35 (userdata) = 113,596,411,904 bytes (105.79 GiB = 27,733,499 4 KiB sectors)
+-# LUN 0 GPT: first_lba = 0x2A1600 (2758144), last_lba = 0x1D15CDA (30491642)
+-first_lba = 2758144
+-last_lba = 30491642
++# mac001 HFS test: the macOS SHNGROOT windows and the persistent Data overlay live in the existing
++# GPT partition named "hfs" (32 GiB). Android's "userdata" partition is never addressed: kernel
++# boot argument ufsroot=hfs selects this partition, and no image here targets userdata.
++# Measured from the iPadOS SHNGROOT transport log:
++#   GPT partition "hfs": LUN 0 LBA 53343227..61731834 = 8,388,608 x 4096 bytes (32 GiB)
++# [userdata] keeps its generic name because the OS profile merges [userdata] windows into this table;
++# `partition` is the GPT partition name written into the flash command and report.
++partition = "hfs"
++first_lba = 53343227
++last_lba = 61731834
+ lba_bytes = 4096
+ 
+ [components]
+@@ -182,11 +186,16 @@ title = "macOS 27.3 (liuqin)"
+ dram_size = "0x80000000"
+ panic_screen = false
+ kernel_args = [
++  "-v",
++  "debug=0x14e",
++  "vc-text=1",
+   "kt_fixed_zones=120",
+   "-no_slto_panic",
+   "use_contiguous_hint=0",
+   "native-source-storage=1",
+   "native-ufs-root=1",
++  "ufsroot=hfs",
++  "data-persist=2",
+   "offline-mobile-graphics-load=1",
+   "offline-mobile-graphics-client=1",
+   "offline-legacy-register=1",
+@@ -239,22 +248,21 @@ kernel_args = [
+   "ca-free-wakeup=1",
+   "armcpu-self-ipi=1",
+   "armcpu-edge=1",
+-  "data-persist=2",
+ ]
+ 
+ [payload.runtime]
+ tool = "scripts/build-boot-runtime.py"
+ target = "macos27"
+ build = "26C5035r"
+-data_gib = 80
++data_gib = 2
+ skip_setup = false
+ data_seed_tool = "scripts/make-macos-data-seed.py"
+ boot_shims = true
+ trust_components = ["StaticTrustCache", "Cryptex1,SystemTrustCache", "Cryptex1,AppTrustCache"]
+-audio_tool = "scripts/build-sheng-audio-hal.py"
+-audio_target = "arm64e-apple-macos27.0"
+-bluetooth_tool = "scripts/build-bluetooth-userspace.py"
+-bluetooth_target = "macos27"
++# mac001: audio_tool = "scripts/build-sheng-audio-hal.py"
++# mac001: audio_target = "arm64e-apple-macos27.0"
++# mac001: bluetooth_tool = "scripts/build-bluetooth-userspace.py"
++# mac001: bluetooth_target = "macos27"
+ 
+ [payload.install]
+ title = "Initialize macOS Data and boot"
+@@ -268,6 +276,8 @@ loader_inputs = true
+ # Leave headroom for firmware allocations within the 8 GB high bank.
+ owned_memory_size = "0x100000000"
+ packed_data_ramdisk = true
++# mac001 HFS test: the 2 GiB Data seed is the immutable base; changed pages live in the trailing
++# persistent overlay window of GPT partition "hfs" (data-persist=2). Android userdata is untouched.
+ persistent_data = true
+ unique_chip_id = "required"
+ 
+diff --git a/configs/liuqin_macos27_defconfig b/configs/liuqin_macos27_defconfig
+index 6c3d387..ac523c7 100644
+--- a/configs/liuqin_macos27_defconfig
++++ b/configs/liuqin_macos27_defconfig
+@@ -24,3 +24,7 @@ CONFIG_XNU_OWNER_DATA_VOLUME_UUID="F7F986C9-5BA6-4248-B29F-D978C43D4D25"
+ # GOP framebuffer presentation + AppleKeyStoreState + SM8475 Adreno 730 GPU/Metal.
+ CONFIG_XNU_NATIVE_LEGACY_DISPLAY=y
+ CONFIG_XNU_NATIVE_ADRENO=y
++
++# Native macOS 16 KiB CPU pages (sheng default); the GPU SMMU keeps 4 KiB.
++CONFIG_XNU_ARM64_16K_PAGES=y
++CONFIG_XNU_NATIVE_CS_HASH_CACHE=n
+diff --git a/drivers/ShengUfs/NativeUfs.cpp b/drivers/ShengUfs/NativeUfs.cpp
+index 1b38ced..92935a2 100644
+--- a/drivers/ShengUfs/NativeUfs.cpp
++++ b/drivers/ShengUfs/NativeUfs.cpp
+@@ -1701,6 +1701,20 @@ static uint32_t be32w (const uint8_t *at)
+ #include "VerifiedTableCache.h"
+ #include "RootPublication.h"
+ 
++// Boot argument ufsroot names the GPT partition that carries the SHNGROOT windows. Default "userdata"; a board can keep
++// them on another partition (liuqin's iPadOS/macOS test partition is named "hfs", which is not the HFS filesystem).
++static char gRootPartition[32] = "userdata";
++static bool gRootPartitionRead;
++static const char *rootPartitionName (void)
++{
++  if (!gRootPartitionRead) {
++    PE_parse_boot_argn ("ufsroot", gRootPartition, sizeof (gRootPartition));
++    gRootPartition[31] = 0;
++    gRootPartitionRead = true;
++  }
++  return gRootPartition;
++}
++
+ }
+ 
+ // ---- Persistent Data store window (data-persist) ----------------------------------------------------------
+@@ -2173,7 +2187,7 @@ public:
+   char *getVendorString () override { return const_cast<char *> ("Native"); }
+   char *getProductString () override { return label; }
+   char *getRevisionString () override { return const_cast<char *> ("1.0"); }
+-  char *getAdditionalDeviceInfoString () override { return const_cast<char *> ("UFS LUN 0 userdata window, read-only"); }
++  char *getAdditionalDeviceInfoString () override { return const_cast<char *> ("UFS LUN 0 root partition window, read-only"); }
+   IOReturn reportBlockSize (UInt64 *value) override { *value = 512; return kIOReturnSuccess; }
+   IOReturn reportEjectability (bool *value) override { *value = false; return kIOReturnSuccess; }
+   IOReturn reportMaxValidBlock (UInt64 *value) override { *value = bytes / 512 - 1; return kIOReturnSuccess; }
+@@ -3088,20 +3102,20 @@ bool NativeUfs::start (IOService *provider)
+     adoptAndRead (probe);
+   }
+   if (probe == 10) {
+-    // Read-only check before anything is flashed: LUN 0 GPT -> "userdata" -> its first block.
++    // Read-only check before anything is flashed: LUN 0 GPT -> ufsroot partition -> its first block.
+     const char *why = "";
+     if (!hostBringUp (&why)) {
+       panic ("NATIVE_UFS root check: bring-up failed: %s", why);
+     }
+     RootLayout *layout = static_cast<RootLayout *> (IOMalloc (sizeof (RootLayout)));
+-    if (!layout || !findRootLayout (layout, &why)) {
++    if (!layout || !findRootLayout (layout, &why, rootPartitionName ())) {
+       panic ("NATIVE_UFS root check: %s", why);
+     }
+     panic ("NATIVE_UFS root check\n"
+-           "userdata first=%llx last=%llx\n"
++           "partition %s first=%llx last=%llx\n"
+            "block0 magic %08x %08x ext4magic=%04x ext4blocks=%u\n"
+            "manifest status=%u windows=%u",
+-           layout->userdataFirst, layout->userdataLast, layout->magic0, layout->magic1,
++           rootPartitionName (), layout->userdataFirst, layout->userdataLast, layout->magic0, layout->magic1,
+            layout->ext4Magic, layout->ext4Blocks, layout->manifestStatus, layout->windows);
+   }
+   if (probe == 11) {
+@@ -3112,7 +3126,7 @@ bool NativeUfs::start (IOService *provider)
+       panic ("NATIVE_UFS root windows: bring-up failed: %s", why);
+     }
+     RootLayout *layout = static_cast<RootLayout *> (IOMalloc (sizeof (RootLayout)));
+-    if (!layout || !findRootLayout (layout, &why)) {
++    if (!layout || !findRootLayout (layout, &why, rootPartitionName ())) {
+       panic ("NATIVE_UFS root windows: %s", why);
+     }
+     uint32_t sig[4][2] = {};
+@@ -3126,12 +3140,12 @@ bool NativeUfs::start (IOService *provider)
+       }
+     }
+     panic ("NATIVE_UFS root windows\n"
+-           "userdata first=%llx last=%llx manifest status=%u windows=%u\n"
++           "partition %s first=%llx last=%llx manifest status=%u windows=%u\n"
+            "w0 %s off=%llx size=%llx gpt=%08x %08x read=%u\n"
+            "w1 %s off=%llx size=%llx gpt=%08x %08x read=%u\n"
+            "w0 sha %08x %08x %08x %08x\n"
+            "w1 sha %08x %08x %08x %08x",
+-           layout->userdataFirst, layout->userdataLast, layout->manifestStatus, layout->windows,
++           rootPartitionName (), layout->userdataFirst, layout->userdataLast, layout->manifestStatus, layout->windows,
+            layout->window[0].name, layout->window[0].offset, layout->window[0].size, sig[0][0], sig[0][1], seen[0],
+            layout->window[1].name, layout->window[1].offset, layout->window[1].size, sig[1][0], sig[1][1], seen[1],
+            be32w (layout->window[0].sha256), be32w (layout->window[0].sha256 + 4), be32w (layout->window[0].sha256 + 8), be32w (layout->window[0].sha256 + 12),
+@@ -3189,7 +3203,7 @@ bool NativeUfs::startRoot (IOService *provider)
+   }
+   native_ufs_root_step = 2;
+   RootLayout *layout = static_cast<RootLayout *> (IOMalloc (sizeof (RootLayout)));
+-  if (!layout || !findRootLayout (layout, &why)) {
++  if (!layout || !findRootLayout (layout, &why, rootPartitionName ())) {
+     rootDiagnosticFailure (layout ? why : "root layout allocation failed");
+     IOLog ("NativeUfs: root layout failed: %s\n", why);
+     if (layout) IOFree (layout, sizeof (RootLayout));
+@@ -3198,8 +3212,8 @@ bool NativeUfs::startRoot (IOService *provider)
+   native_ufs_root_step = 3;
+   if (layout->manifestStatus != 0) {
+     rootDiagnosticFailure ("root manifest rejected");
+-    IOLog ("NativeUfs: no valid root manifest in userdata (status %u, magic %08x %08x)\n",
+-           layout->manifestStatus, layout->magic0, layout->magic1);
++    IOLog ("NativeUfs: no valid root manifest in partition %s (status %u, magic %08x %08x)\n",
++           rootPartitionName (), layout->manifestStatus, layout->magic0, layout->magic1);
+     IOFree (layout, sizeof (RootLayout));
+     return false;
+   }
+diff --git a/drivers/ShengUfs/README.md b/drivers/ShengUfs/README.md
+index ae9c7ec..9ba50b7 100644
+--- a/drivers/ShengUfs/README.md
++++ b/drivers/ShengUfs/README.md
+@@ -26,6 +26,12 @@ policies are authenticated before source-class registration. The root-policy
+ bundle travels in `kernel.macho.vroot`; only the owner public anchor is linked
+ into the kernel. On sheng this path serves the iPadOS 27.0.1 (24A446) root and Data.
+ 
++`ufsroot=NAME` (default `userdata`) chooses the **GPT partition** that carries the
++SHNGROOT windows and the persistent Data/log windows; it does not change the
++filesystem. liuqin keeps both iPadOS and the macOS HFS-test root on the GPT
++partition named `hfs`, so its kernel command line passes `ufsroot=hfs` and never
++addresses Android's `userdata` partition.
++
+ ## APFS container storage
+ 
+ `native-ufs-root=2` validates the userdata GPT and a version 3 SHNGROOT header
+diff --git a/drivers/ShengUfs/RootLayout.h b/drivers/ShengUfs/RootLayout.h
+index cbbcae1..0e546cb 100644
+--- a/drivers/ShengUfs/RootLayout.h
++++ b/drivers/ShengUfs/RootLayout.h
+@@ -56,10 +56,17 @@ static bool rootEntryUsed (const uint8_t *entry)
+   return used != 0;
+ }
+ 
+-// Find the partition named "userdata" in LUN 0's primary GPT (4096-byte sectors), then read the
+-// manifest at its first block. Read-only. Returns false only if the GPT itself is unusable.
+-static bool findRootLayout (RootLayout *layout, const char **why)
++// Find the partition named by `target` (boot argument ufsroot, default "userdata") in LUN 0's
++// primary GPT (4096-byte sectors), then read the manifest at its first block. Read-only.
++// Returns false only if the GPT itself is unusable or the partition name is invalid.
++static bool findRootLayout (RootLayout *layout, const char **why, const char *target = "userdata")
+ {
++  if (!target) target = "userdata";
++  const unsigned wantedLength = static_cast<unsigned> (strlen (target));
++  if (!wantedLength || wantedLength > 31) {
++    *why = "invalid root partition name";
++    return false;
++  }
+   gRootDiagnostic.stage = "GPT header";
+   bzero (layout, sizeof (*layout));
+   if (hostRead4k (0, 1, 1, gScratch) != kIOReturnSuccess) {
+@@ -105,7 +112,6 @@ static bool findRootLayout (RootLayout *layout, const char **why)
+     *why = "GPT entries CRC";
+     return false;
+   }
+-  static const char wanted[] = "userdata";
+   bool found = false;
+   for (uint32_t index = 0; index < count; index++) {
+     const uint8_t *entry = gScratch + index * 128;
+@@ -122,16 +128,15 @@ static bool findRootLayout (RootLayout *layout, const char **why)
+         return false;
+       }
+     }
+-    bool match = true;
+-    for (unsigned c = 0; c < sizeof (wanted); c++) {
+-      if (entry[56 + 2 * c] != static_cast<uint8_t> (wanted[c]) || entry[57 + 2 * c] != 0) {
++    bool match = entry[56 + 2 * wantedLength] == 0 && entry[57 + 2 * wantedLength] == 0;
++    for (unsigned c = 0; match && c < wantedLength; c++) {
++      if (entry[56 + 2 * c] != static_cast<uint8_t> (target[c]) || entry[57 + 2 * c] != 0) {
+         match = false;
+-        break;
+       }
+     }
+     if (match) {
+       if (found) {
+-        *why = "duplicate userdata partition";
++        *why = "duplicate root partition";
+         return false;
+       }
+       layout->userdataFirst = le64 (entry + 32);
+@@ -140,7 +145,7 @@ static bool findRootLayout (RootLayout *layout, const char **why)
+     }
+   }
+   if (!found || layout->userdataLast < layout->userdataFirst) {
+-    *why = "no userdata partition";
++    *why = "no root partition";
+     return false;
+   }
+   gRootDiagnostic.first = layout->userdataFirst;
+@@ -148,7 +153,7 @@ static bool findRootLayout (RootLayout *layout, const char **why)
+   gRootDiagnostic.stage = "root manifest";
+   // First block of the partition: manifest if the root image was flashed, ext4 otherwise.
+   if (hostRead4k (0, layout->userdataFirst, 1, gScratch) != kIOReturnSuccess) {
+-    *why = "userdata first block read";
++    *why = "root partition first block read";
+     return false;
+   }
+   layout->magic0 = le32 (gScratch);

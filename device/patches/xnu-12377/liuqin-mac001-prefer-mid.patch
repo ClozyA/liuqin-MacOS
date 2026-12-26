@@ -1,0 +1,58 @@
+Prefer the A710 mid cluster over the A510 little cores on liuqin (2-cluster E/P Edge matrix).
+
+sched_edge_default_preferred_pset() moved utility and background buckets to the boot (A510) cluster because the
+performance controller is not present. Those buckets carried most persistent daemon work, so the little cores stayed busy
+while the A710 cores sat near their floor. With this change every scheduling bucket prefers the first P pset (cpu4, the
+first A710 core; the X2 on cpu7 is the last P pset reached by spill). The A510 cores remain the last-resort overflow: the
+E -> P weighted spill edge only lets an idle little core take work once all four P cores have more runnable threads than
+cores, which is what we want since the A510 runs at a fraction of the A710's speed.
+
+--- a/osfmk/kern/sched_clutch.c
++++ b/osfmk/kern/sched_clutch.c
+@@ -1381,15 +1381,15 @@
+ 
+ #if CONFIG_SCHED_EDGE
+ /*
+- * sheng: no performance controller recommends clusters here, so a thread group starts with its fixed priority
+- * to default buckets on the first P cluster and its utility and background buckets on the boot cluster.
++ * sheng: no performance controller recommends clusters here, so every thread group starts on the first P cluster
++ * (the A710 cores; the X2 is the last P pset, reached by spill). The A510 cores are much slower, so they are kept as
++ * the last-resort overflow: a thread only lands there when all four P cores already have more runnable work than they
++ * can take (the E -> P steal edge has the weighted spill rule). Utility and background buckets used to prefer the boot
++ * cluster and kept the little cores busy with daemon work while the A710 cores sat idle; they now prefer P as well.
+  */
+ static pset_id_t
+-sched_edge_default_preferred_pset(sched_bucket_t bucket)
++sched_edge_default_preferred_pset(__unused sched_bucket_t bucket)
+ {
+-	if (bucket >= TH_BUCKET_SHARE_UT) {
+-		return sched_boot_pset->pset_id;
+-	}
+ 	/* The first pset of a cluster takes the cluster ID. */
+ 	const ml_topology_info_t *topology = ml_get_topology_info();
+ 	for (unsigned int i = 0; i < topology->num_clusters; i++) {
+@@ -6455,15 +6455,16 @@
+ 	 * P -> E is closed for every bucket. The A510 cores run at a fraction of the P cores' speed and nothing raises their clock
+ 	 * for a frame, so fixed priority, UI and user-initiated threads wait for (or preempt lower work on) a P core. An edge has
+ 	 * to be at least as open for a higher bucket as for a lower one (sched_edge_config_verify; the steal search stops at the
+-	 * first closed bucket), so default threads stay on P as well. Opening P -> E for utility and background alone would fail
+-	 * that rule and would move nothing: those buckets prefer the E cluster (sched_edge_default_preferred_pset), placement starts
+-	 * at the preferred pset (sched_edge_migrate_candidate), so a P run queue holds no utility or background thread that
+-	 * prefers P, and an idle E core takes back the ones that prefer E through the foreign rebalance, which needs no open edge.
++	 * first closed bucket), so every bucket prefers P (sched_edge_default_preferred_pset), including utility and background:
++	 * opening P -> E for those buckets alone would fail that rule and would move nothing. Placement starts at the preferred
++	 * pset (sched_edge_migrate_candidate), so the A510 cores only take work through the steal path below when all four P
++	 * cores are backed up. An idle E core still takes back a thread that prefers E through the foreign rebalance, which
++	 * needs no open edge.
+ 	 *
+-	 * E -> P lets a P core that goes idle take utility and background threads queued behind a full E cluster. Stealing is
+-	 * open for every bucket; with the weight of a weighted spill a steal needs more runnable threads than E cores. Migration is
+-	 * opened below for the fixed priority bucket alone: the steal search admits a cluster's threads only when that bucket may migrate
+-	 * (scr_incoming_migration_allowed), and no thread group prefers E for it (sched_edge_default_preferred_pset).
++	 * E -> P lets an idle A510 core take work queued behind a full P cluster. Stealing is open for every bucket; with the
++	 * weight of a weighted spill a steal needs more runnable threads than E cores. Migration is opened below for the fixed
++	 * priority bucket alone: the steal search admits a cluster's threads only when that bucket may migrate
++	 * (scr_incoming_migration_allowed), and every bucket now prefers P.
+ 	 */
+ 	/* P -> E */
+ 	edge_config_defaults[PSET_AMP_P][PSET_AMP_E] = no_spill;

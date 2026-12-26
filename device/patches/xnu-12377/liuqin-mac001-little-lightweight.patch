@@ -1,0 +1,31 @@
+Place lightweight utility/background work on the little A510 cluster, keep latency-sensitive work on the A710/X2 P cluster.
+--- a/osfmk/kern/sched_clutch.c
++++ b/osfmk/kern/sched_clutch.c
+@@ -1381,15 +1381,21 @@
+ 
+ #if CONFIG_SCHED_EDGE
+ /*
+- * sheng: no performance controller recommends clusters here, so every thread group starts on the first P cluster
+- * (the A710 cores; the X2 is the last P pset, reached by spill). The A510 cores are much slower, so they are kept as
+- * the last-resort overflow: a thread only lands there when all four P cores already have more runnable work than they
+- * can take (the E -> P steal edge has the weighted spill rule). Utility and background buckets used to prefer the boot
+- * cluster and kept the little cores busy with daemon work while the A710 cores sat idle; they now prefer P as well.
++ * sheng: no performance controller recommends clusters here. Split work by the scheduling bucket's latency sensitivity,
++ * like Android's big.LITTLE placement:
++ *   - utility and background (daemons, idle-service processes, timers, IPC helpers): prefer the boot E cluster (A510).
++ *     They are latency-insensitive and mostly sleeping, so the little cores can serve them at their low OPPs while the
++ *     P domains stay free to drop to their floor or be used by foreground work.
++ *   - fixed priority, foreground, user-initiated and default (UI, WindowServer, active apps): prefer the first P cluster
++ *     (the A710 cores; the X2 on cpu7 is the last P pset, reached by spill). The P -> E edge is closed, so these threads
++ *     never migrate down to A510; an idle E core may still steal P overflow under the weighted E -> P edge.
+  */
+ static pset_id_t
+-sched_edge_default_preferred_pset(__unused sched_bucket_t bucket)
++sched_edge_default_preferred_pset(sched_bucket_t bucket)
+ {
++	if (bucket >= TH_BUCKET_SHARE_UT) {
++		return sched_boot_pset->pset_id;
++	}
+ 	/* The first pset of a cluster takes the cluster ID. */
+ 	const ml_topology_info_t *topology = ml_get_topology_info();
+ 	for (unsigned int i = 0; i < topology->num_clusters; i++) {

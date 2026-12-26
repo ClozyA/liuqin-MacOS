@@ -1,0 +1,39 @@
+--- a/osfmk/kern/debug.c
++++ b/osfmk/kern/debug.c
+@@ -1407,3 +1407,8 @@
++void (*liuqin_panic_sink)(const char *, size_t);
++static char liuqin_panic_text[32768];
++static unsigned liuqin_panic_used;
++static int liuqin_panic_cpu = -1;
++
+ static __attribute__((unused)) void
+ panic_debugger_log(const char *string, ...)
+ {
+@@ -1503,3 +1508,7 @@
+ 	if (debugger_current_op == DBOP_PANIC) {
++		if (CPUDEBUGGERCOUNT == 1 && liuqin_panic_sink) {
++			liuqin_panic_used = 0;
++			liuqin_panic_cpu = cpu_number();
++		}
+ 		paniclog_append_noflush("panic(cpu %u caller 0x%lx): ", (unsigned) cpu_number(), debugger_panic_caller);
+ 		if (debugger_panic_str) {
+@@ -1534,6 +1543,10 @@
+ 		SavePanicInfo(debugger_message, debugger_panic_data, debugger_panic_options, debugger_panic_initiator);
+ 
++		if (debugger_current_op == DBOP_PANIC && CPUDEBUGGERCOUNT == 1 && liuqin_panic_sink) {
++			liuqin_panic_cpu = -1;
++			liuqin_panic_sink(liuqin_panic_text, liuqin_panic_used);
++		}
+ #if DEVELOPMENT || DEBUG
+ 		INJECT_NESTED_PANIC_IF_REQUESTED(PANIC_TEST_CASE_RECURPANIC_POSTLOG);
+ #endif
+ 
+@@ -1924,4 +1937,8 @@
+ debug_putc(char c)
+ {
++	if (liuqin_panic_cpu >= 0 && liuqin_panic_cpu == (int)cpu_number() &&
++	    liuqin_panic_used < sizeof(liuqin_panic_text)) {
++		liuqin_panic_text[liuqin_panic_used++] = c;
++	}
+ 	if ((debug_buf_size != 0) &&
+ 	    ((debug_buf_ptr - debug_buf_base) < (int)debug_buf_size) &&

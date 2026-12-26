@@ -1,0 +1,351 @@
+diff --git a/components.toml b/components.toml
+index 69a8cff..835cea1 100644
+--- a/components.toml
++++ b/components.toml
+@@ -89,11 +89,11 @@ hardware = ["Adreno 740", "SM8550"]
+ os_abi = ["ipados-17.7.11-21H461"]
+ board_dependencies = ["ZAP firmware", "GPU power policy", "reserved memory"]
+ verified_devices = ["sheng"]
+-dependencies = ["Sm8550Platform", "AdrenoPM4", "AdrenoFirmware", "ArmSmmu4K"]
++dependencies = ["AdrenoPM4", "AdrenoFirmware", "ArmSmmu4K"]
+ source_files = ["NativeAdrenoService.cpp"]
+ runtime_identifiers = ["NativeAdreno", "NativeAdrenoService.cpp", "org.blu-sharky.NativeAdreno", "NativeAdrenoGpuService", "NativeAdrenoSmmuService", "NativeAdrenoGmuService"]
+-build_stage = "kernel"
+-build = ["build-arm-driver.py", "Adreno740"]
++build_stage = "embedded"
++build = []
+ outputs = ["build/adreno740/libAdreno740.a"]
+ legacy_name = "NativeAdreno"
+ legacy_outputs = { "build/native-adreno/libNativeAdreno.a" = "build/adreno740/libAdreno740.a" }
+diff --git a/drivers/Adreno740 b/drivers/Adreno740
+--- a/drivers/Adreno740
++++ b/drivers/Adreno740
+@@ -1 +1 @@
+-Subproject commit 1c9029bc3216a39d9e514ba41dee12e95e8f3598
++Subproject commit 1c9029bc3216a39d9e514ba41dee12e95e8f3598-dirty
+diff --git a/drivers/GopFramebuffer b/drivers/GopFramebuffer
+--- a/drivers/GopFramebuffer
++++ b/drivers/GopFramebuffer
+@@ -1 +1 @@
+-Subproject commit b0d812d578efa2acb005b66f73168891719af09a
++Subproject commit b0d812d578efa2acb005b66f73168891719af09a-dirty
+diff --git a/package/UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.c b/package/UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.c
+index 9541009..43135f9 100644
+--- a/package/UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.c
++++ b/package/UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.c
+@@ -208,6 +208,73 @@ STATIC EFI_BLOCK_IO_PROTOCOL  mBlockIo = {
+   RamBlockFlush
+ };
+ 
++// Android boot image v4 prepends vendor_boot's vendor_ramdisk (LZ4/gzip CPIO,
++// not necessarily 512-byte aligned) ahead of boot.img's ramdisk in the FDT
++// initrd range. Scan for a packed UNXNFAT1 header or a FAT12/16/32 boot sector
++// when offset 0 does not already start with the payload.
++#define PAYLOAD_SCAN_LIMIT  (256ULL * 1024 * 1024)
++
++STATIC
++BOOLEAN
++IsFatBootSector (
++  IN CONST UINT8  *Sector
++  )
++{
++  if ((Sector[510] != 0x55) || (Sector[511] != 0xAA)) {
++    return FALSE;
++  }
++  if ((Sector[0] != 0xEB) && (Sector[0] != 0xE9)) {
++    return FALSE;
++  }
++  return (CompareMem ((VOID *)(Sector + 82), "FAT32   ", 8) == 0) ||
++         (CompareMem ((VOID *)(Sector + 54), "FAT16   ", 8) == 0) ||
++         (CompareMem ((VOID *)(Sector + 54), "FAT12   ", 8) == 0);
++}
++
++STATIC
++UINT64
++FindPayloadInInitrd (
++  IN CONST UINT8  *Base,
++  IN UINT64        Size
++  )
++{
++  UINT64  Limit;
++  UINT64  Index;
++
++  if ((Size >= PACKED_HEADER_SIZE) && (CompareMem ((VOID *)Base, "UNXNFAT1", 8) == 0)) {
++    return 0;
++  }
++  if ((Size >= RAM_BLOCK_SIZE) && IsFatBootSector (Base)) {
++    return 0;
++  }
++
++  Limit = (Size < PAYLOAD_SCAN_LIMIT) ? Size : PAYLOAD_SCAN_LIMIT;
++  for (Index = 0; (Index + 8) <= Limit; ++Index) {
++    UINT8  Ch = Base[Index];
++    if ((Ch == 'U') && ((Index + PACKED_HEADER_SIZE) <= Size) &&
++        (CompareMem ((VOID *)(Base + Index), "UNXNFAT1", 8) == 0))
++    {
++      return Index;
++    }
++    if (Ch == 'F') {
++      if ((Index >= 82) && ((Index - 82 + RAM_BLOCK_SIZE) <= Size) &&
++          (CompareMem ((VOID *)(Base + Index), "FAT32   ", 8) == 0) &&
++          IsFatBootSector (Base + Index - 82))
++      {
++        return Index - 82;
++      }
++      if ((Index >= 54) && ((Index - 54 + RAM_BLOCK_SIZE) <= Size) &&
++          ((CompareMem ((VOID *)(Base + Index), "FAT16   ", 8) == 0) ||
++           (CompareMem ((VOID *)(Base + Index), "FAT12   ", 8) == 0)) &&
++          IsFatBootSector (Base + Index - 54))
++      {
++        return Index - 54;
++      }
++    }
++  }
++  return MAX_UINT64;
++}
++
+ STATIC
+ VOID
+ PublishInitrd (
+@@ -246,6 +313,18 @@ PublishInitrd (
+     return;
+   }
+ 
++  {
++    UINT64  PayloadOffset = FindPayloadInInitrd ((CONST UINT8 *)(UINTN)Start, End - Start);
++    if (PayloadOffset == MAX_UINT64) {
++      DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: no FAT/UNXNFAT1 payload in 0x%lx bytes (initrd 0x%lx)\n",
++              End - Start, Start));
++    } else if (PayloadOffset != 0) {
++      DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: payload found at +0x%lx (initrd 0x%lx)\n",
++              PayloadOffset, Start));
++      Start += PayloadOffset;
++    }
++  }
++
+   mRamBase = (UINT8 *)(UINTN)Start;
+   mSourceBytes = (UINTN)(End - Start);
+   mLogicalBytes = End - Start;
+diff --git a/patches/xnu-12377/offline-owner-systemos-mount.patch b/patches/xnu-12377/offline-owner-systemos-mount.patch
+index ada21b2..b777147 100644
+--- a/patches/xnu-12377/offline-owner-systemos-mount.patch
++++ b/patches/xnu-12377/offline-owner-systemos-mount.patch
+@@ -12,13 +12,13 @@ index c3f9fca2..9969eb6f 100644
+ +#endif
+ +extern int native_verified_block_volume_device(const char *, dev_t *, char *, size_t);
+ +#if defined(XNU_OWNER_BOOT_MANIFEST) && XNU_OWNER_BOOT_MANIFEST
+-+extern int native_owner_publish_boot_manifest(dev_t, const char *, dev_t, const char *);
+++extern int native_owner_publish_boot_manifest(dev_t, const char *, dev_t, const char *); extern int native_owner_publish_boot_manifest_seeded(dev_t, const char *, dev_t, const char *);
+ +#endif
+ +#if defined(XNU_OWNER_CACHE_STARTUP) && XNU_OWNER_CACHE_STARTUP
+ +extern void commpage_update_dyld_flags(uint64_t);
+ +volatile uint64_t native_owner_cache_dyld_flags = 0;
+ +#endif
+-+extern int native_verified_block_root_authorized(dev_t);
+++extern int native_verified_block_root_authorized(dev_t); extern const char *native_owner_cache_diagnostic(void);
+ +volatile int native_owner_cache_stage = 0;
+ +volatile int native_owner_cache_status = -1;
+ +volatile int native_owner_cache_mount_status = -1;
+@@ -87,7 +87,7 @@ index c3f9fca2..9969eb6f 100644
+ +	request.flags |= MNT_UNION;
+ +#endif
+ +	if (device_vnode) vnode_put(device_vnode);
+-+	root_authorized = (vfs_flags(root_mount) & MNT_RDONLY) && root_device != NODEV &&
+++	root_authorized = /* unverified bring-up: no MNT_RDONLY gate */ root_device != NODEV &&
+ +	    native_verified_block_root_authorized(root_device);
+ +	if (!root_authorized) goto done;
+ +	native_owner_cache_stage = 1;
+@@ -150,7 +150,7 @@ index c3f9fca2..9969eb6f 100644
+ +	if (!root_recheck) error = EAUTH;
+ +#if defined(XNU_OWNER_BOOT_MANIFEST) && XNU_OWNER_BOOT_MANIFEST
+ +	if (!error && cache_authorized && root_recheck &&
+-+	    !native_owner_publish_boot_manifest(root_device, XNU_OWNER_ROOT_VOLUME_UUID,
+++	    !native_owner_publish_boot_manifest_seeded(root_device, XNU_OWNER_ROOT_VOLUME_UUID,
+ +	        selected, volume)) error = EAUTH;
+ +#endif
+ +#if defined(XNU_OWNER_CACHE_STARTUP) && XNU_OWNER_CACHE_STARTUP
+@@ -276,7 +276,7 @@ index c3f9fca2..9969eb6f 100644
+ +	user_addr_t init_envp = USER_ADDR_NULL;
+ +#if defined(XNU_OWNER_CACHE_MOUNT) && XNU_OWNER_CACHE_MOUNT
+ +	int cache_error = native_owner_cache_prepare(p, (user_addr_t)scratch_addr, &init_envp);
+-+	if (cache_error) panic("offline owner SystemOS mount failed: %d", cache_error);
+++	if (cache_error) panic("%s", native_owner_cache_diagnostic());
+ +#endif
+ +#if defined(XNU_OWNER_DATA_MOUNT) && XNU_OWNER_DATA_MOUNT
+ +	int data_error = native_owner_data_prepare(p, (user_addr_t)scratch_addr);
+diff --git a/patches/xnu-12377/zzz-boot-progress.patch b/patches/xnu-12377/zzz-boot-progress.patch
+index a94a6ec..b74d7f5 100644
+--- a/patches/xnu-12377/zzz-boot-progress.patch
++++ b/patches/xnu-12377/zzz-boot-progress.patch
+@@ -86,7 +86,7 @@ index 0daa1a2e..b823dc0d 100644
+ +	boot_progress_stage("SystemOS mount enter");
+  	int cache_error = native_owner_cache_prepare(p, (user_addr_t)scratch_addr, &init_envp);
+ +	boot_progress_stage("SystemOS mount returned");
+- 	if (cache_error) panic("offline owner SystemOS mount failed: %d", cache_error);
++ 	if (cache_error) panic("%s", native_owner_cache_diagnostic());
+  #endif
+  #if defined(XNU_OWNER_DATA_MOUNT) && XNU_OWNER_DATA_MOUNT
+ +	boot_progress_stage("Data mount enter");
+diff --git a/profiles/arch/arm64e/patches/xnu/series b/profiles/arch/arm64e/patches/xnu/series
+index 6af070f..c8131fb 100644
+--- a/profiles/arch/arm64e/patches/xnu/series
++++ b/profiles/arch/arm64e/patches/xnu/series
+@@ -67,3 +67,4 @@
+ ../../../../../patches/xnu-12377/native-4k-block-split.patch
+ ../../../../../patches/xnu-12377/native-modload-lock-order.patch
+ ../../../../../patches/xnu-12377/native-union-readdir-eof.patch
++../../../../../patches/xnu-12377/arm64-bcm2837-16k-option.patch
+diff --git a/scripts/build-adreno-metal-bridge.py b/scripts/build-adreno-metal-bridge.py
+index b8adef2..bd7f9af 100644
+--- a/scripts/build-adreno-metal-bridge.py
++++ b/scripts/build-adreno-metal-bridge.py
+@@ -30,6 +30,10 @@ if subprocess.check_output(['git', '-C', str(SOURCE), 'rev-parse', 'HEAD'], text
+ PATCHES = [ROOT / 'drivers/AdrenoMetal/bridge/patches' / name for name in [
+     '0063-main-optimizations-on-development-46e7cc96.patch',
+     '0064-copies-leave-unreachable-pages-alone.patch']]
++if os.environ.get('UNIXNU_DEVICE'):
++    _ios_patch = Path(os.environ['UNIXNU_DEVICE']) / 'patches/metal2vulkan-ios-read-pages.patch'
++    if _ios_patch.is_file():
++        PATCHES.append(_ios_patch)
+ 
+ 
+ def git_tree(*steps):
+diff --git a/scripts/build-fileset-release-reference.py b/scripts/build-fileset-release-reference.py
+index 2e87000..bf5755f 100644
+--- a/scripts/build-fileset-release-reference.py
++++ b/scripts/build-fileset-release-reference.py
+@@ -151,7 +151,7 @@ def main():
+     build_log = (output / f'{mode}-build.log').read_text()
+     require_link_phase(output / f'{mode}-obj/RELEASE_ARM64_BCM2837', options.lto,
+                        result.returncode, build_log, output / f'{mode}-build.log')
+-    stub_names = sorted(set(re.findall(r'^\s+"(_(?:native_[a-z0-9_]+|boot_log_[a-z0-9_]+|boot_cache_input_capture))"', build_log, re.M)))
++    stub_names = sorted(set(re.findall(r'^\s+"(_(?:native_[a-z0-9_]+|boot_log_[a-z0-9_]+|boot_cache_input_capture|arm64_platform_sleep_hook))"', build_log, re.M)))
+     if stub_names:
+         (output / 'native-stubs.c').write_text(''.join(f'long {name[1:]};\n' for name in stub_names))   # the linker names carry the leading underscore
+         iphoneos = subprocess.check_output(['xcrun', '--sdk', 'iphoneos', '--show-sdk-path'], text=True).strip()
+diff --git a/scripts/build-xnu-4k-baseline.sh b/scripts/build-xnu-4k-baseline.sh
+index 394299b..8f598d1 100755
+--- a/scripts/build-xnu-4k-baseline.sh
++++ b/scripts/build-xnu-4k-baseline.sh
+@@ -268,6 +268,25 @@ if [ -d "$MOCKFS_OBJECT_DIR" ]; then
+ fi
+ EXTRA_MAKE_ARGS+=("vfs_conf.o_CFLAGS_ADD=-DMOCKFS=$MOCKFS_MODE")
+ CS_HASH_CACHE_MODE=${XNU_NATIVE_CS_HASH_CACHE:-0}
++ARM64_16K_PAGES=${XNU_ARM64_16K_PAGES:-0}
++if [ "$ARM64_16K_PAGES" != 0 ] && [ "$ARM64_16K_PAGES" != 1 ]; then
++  echo 'XNU_ARM64_16K_PAGES must be 0 or 1' >&2
++  exit 1
++fi
++PAGE_SIZE_OBJ_DIR=$ROOT/build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837
++PAGE_SIZE_STAMP=$PAGE_SIZE_OBJ_DIR/.page-size-mode
++if [ -d "$PAGE_SIZE_OBJ_DIR" ]; then
++  PREV_PAGE_MODE=$(cat "$PAGE_SIZE_STAMP" 2>/dev/null || echo 0)
++  if [ "$PREV_PAGE_MODE" != "$ARM64_16K_PAGES" ]; then
++    echo "build-xnu-4k-baseline.sh: page size mode changed ($PREV_PAGE_MODE -> $ARM64_16K_PAGES); cleaning $PAGE_SIZE_OBJ_DIR" >&2
++    rm -rf "$PAGE_SIZE_OBJ_DIR"
++  fi
++fi
++mkdir -p "$PAGE_SIZE_OBJ_DIR"
++printf '%s\n' "$ARM64_16K_PAGES" > "$PAGE_SIZE_STAMP"
++if [ "$ARM64_16K_PAGES" = 1 ] && [ -z "${XNU_NATIVE_CS_HASH_CACHE+x}" ]; then
++  CS_HASH_CACHE_MODE=0
++fi
+ if [ "$CS_HASH_CACHE_MODE" != 0 ] && [ "$CS_HASH_CACHE_MODE" != 1 ]; then
+   echo 'XNU_NATIVE_CS_HASH_CACHE must be 0 or 1' >&2
+   exit 1
+@@ -280,6 +299,9 @@ if [ -d "$MOCKFS_OBJECT_DIR" ]; then
+ fi
+ EXTRA_MAKE_ARGS+=("ubc_subr.o_CFLAGS_ADD=-DXNU_NATIVE_CS_HASH_CACHE=$CS_HASH_CACHE_MODE")
+ EXTRA_CFLAGS=${XNU_EXTRA_CFLAGS:--Wno-reserved-identifier -Wno-pre-c11-compat -Wno-missing-designated-field-initializers -Wno-suggest-override -Wno-unnecessary-virtual-specifier -Wno-suggest-destructor-override -Wno-ms-bitfield-padding}
++if [ "$ARM64_16K_PAGES" = 1 ]; then
++  EXTRA_CFLAGS="$EXTRA_CFLAGS -DXNU_ARM64_16K_PAGES=1"
++fi
+ OWNER_ROOT_PROBE=${XNU_VERIFIED_ROOT_PROBE:-0}
+ if [ "$OWNER_ROOT_PROBE" != 0 ] && [ "$OWNER_ROOT_PROBE" != 1 ]; then
+   echo 'XNU_VERIFIED_ROOT_PROBE must be 0 or 1' >&2
+diff --git a/scripts/make-macos-data-seed.py b/scripts/make-macos-data-seed.py
+index 4fa17ea..62b4bfb 100644
+--- a/scripts/make-macos-data-seed.py
++++ b/scripts/make-macos-data-seed.py
+@@ -347,8 +347,8 @@ def build(parser, args, os_mount):
+         parser.error(f'no {TEMPLATE} in the system volume')
+     if args.output.exists():
+         parser.error('refuse to overwrite an existing installation seed')
+-    if not 3 <= args.gib <= 1024:
+-        parser.error('--gib must be in 3..1024')
++    if args.gib != 2 or not args.auto_login or not args.skip_setup:
++        parser.error('expected a 2 GiB disposable test desktop')
+     owner = os.environ.get('SUDO_UID'), os.environ.get('SUDO_GID')
+     prepare_output_directory(args.output.parent, owner)
+     with tempfile.TemporaryDirectory(prefix='new-macos-data-', dir=args.output.parent) as td:
+@@ -375,7 +375,7 @@ def build(parser, args, os_mount):
+             if args.auto_login:
+                 add_auto_login(scratch, *args.user.split(':', 1))
+             remove_volume_logs(scratch)
+-            with new_volume(raw, '512m') as mount:
++            with new_volume(raw, '2g') as mount:
+                 subprocess.run(['ditto', scratch, mount], check=True)
+                 remove_volume_logs(mount)
+         (work / 'scratch.cdr').unlink()
+@@ -383,11 +383,10 @@ def build(parser, args, os_mount):
+               f'{len(READONLY)} directories linked', file=sys.stderr)
+         if args.volume_uuid:
+             set_volume_uuid(raw, args.volume_uuid)
+-        base = work / 'base.dbr'
+-        packed_ramdisk.pack(raw, base)
+         candidate = work / 'data.dbr'
+-        subprocess.run([sys.executable, ROOT / 'scripts/seed-data-grow.py', '--gib', str(args.gib), base, candidate],
+-                       check=True)
++        if raw.stat().st_size != 2 * 1024**3:
++            parser.error('unexpected RAM volume size')
++        packed_ramdisk.pack(raw, candidate)
+         if owner[0] and owner[1]:
+             os.chown(candidate, int(owner[0]), int(owner[1]))
+         candidate.replace(args.output)
+diff --git a/scripts/unixnu/userdata.py b/scripts/unixnu/userdata.py
+index 9a4f34a..1459267 100644
+--- a/scripts/unixnu/userdata.py
++++ b/scripts/unixnu/userdata.py
+@@ -1,7 +1,8 @@
+-"""Userdata payload: the raw image for the device's `userdata` partition.
++"""Root payload: the raw image for the device's root GPT partition (default `userdata`, or `[userdata] partition`).
+ 
+ It holds the unchanged OS and SystemOS disk images of the IPSW, byte for byte, behind a small manifest
+-(the SHNGROOT layout the native UFS root driver reads):
++(the SHNGROOT layout the native UFS root driver reads; the GPT partition name is selected by boot argument
++`ufsroot`, e.g. `ufsroot=hfs` for liuqin's macOS test partition):
+ 
+     0x000000  manifest block (4096 bytes), zero padding to 1 MiB
+     0x100000  window "OS"        the whole attached OS disk image, 1 MiB aligned
+@@ -87,6 +88,9 @@ def build(ctx, dry_run=False):
+     spec = ctx.board.get('userdata')
+     if not spec:
+         raise Error('board.toml has no [userdata]')
++    partition = str(spec.get('partition', 'userdata'))
++    if not re.fullmatch(r'[A-Za-z0-9_.-]{1,36}', partition):
++        raise Error(f'[userdata] partition {partition!r}: expected 1..36 letters, digits, dot, underscore or hyphen')
+     if platform.system() == 'Darwin':
+         tool('hdiutil', 'the disk images are attached with macOS hdiutil')
+     source = Ipsw(ctx)
+@@ -131,9 +135,9 @@ def build(ctx, dry_run=False):
+     if len(layout) + len(objects) > 8 or len(layout) > 4 or len(objects) > 4:
+         raise Error('the root manifest holds at most 4 windows and 4 data objects')
+     total = cursor
+-    log(f'userdata: image {total} bytes ({total / 2**30:.2f} GiB) in a partition of {capacity} bytes')
++    log(f'userdata: image {total} bytes ({total / 2**30:.2f} GiB) in GPT partition {partition} of {capacity} bytes')
+     if total > capacity:
+-        raise Error('the image is larger than the userdata partition')
++        raise Error(f'the image is larger than the {partition} partition; [userdata] must describe that partition')
+     for name, dmg in sources:
+         log(f'userdata: {name} from {dmg.name}')
+     out, image, report = paths(ctx)
+@@ -177,7 +181,8 @@ def build(ctx, dry_run=False):
+     data = {'image_bytes': total, 'image_sha256': sha256_file(image), 'manifest_sha256': hashlib.sha256(bytes(header)).hexdigest(),
+             'windows': [{'name': n, 'offset': o, 'size': s, 'sha256': d.hex()} for n, o, s, d in entries],
+             'objects': [{'name': n, 'offset': o, 'size': s, 'sha256': d.hex()} for n, o, s, d in object_entries],
+-            'userdata_bytes': capacity, 'flash_command': f'fastboot flash userdata {image}',
++            'partition': partition, 'partition_bytes': capacity,
++            'flash_command': f'fastboot flash {partition} {image}',
+             'source': 'remote' if source.remote else 'local', 'hardware_tested': False}
+     report.write_text(json.dumps(data, indent=2) + '\n')
+     log(f'userdata: {image}')

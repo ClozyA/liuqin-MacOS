@@ -1,0 +1,29 @@
+#!/bin/sh
+# Minimal glslc-compatible wrapper over the existing glslangValidator for host smoke-shader builds.
+# Accepts: glslc [--target-env=vulkan1.1] [-O|-Os|-Od] INPUT -o OUTPUT
+set -eu
+env_name="vulkan1.1"
+in=""
+out=""
+opt=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --target-env=*) env_name="${1#--target-env=}" ;;
+    -o) out="$2"; shift ;;
+    -O|-Os|-Od) opt="$1" ;;
+    -*) ;;
+    *) in="$1" ;;
+  esac
+  shift
+done
+[ -n "$in" ] && [ -n "$out" ] || { echo "glslc wrapper: missing input or output" >&2; exit 2; }
+if [ -n "${GLSLANG_VALIDATOR:-}" ]; then
+  exec "$GLSLANG_VALIDATOR" --target-env "$env_name" -V "$in" -o "$out"
+fi
+for v in glslangValidator /opt/homebrew/bin/glslangValidator /usr/local/bin/glslangValidator; do
+  if command -v "$v" >/dev/null 2>&1; then
+    exec "$v" --target-env "$env_name" -V "$in" -o "$out"
+  fi
+done
+echo "glslc wrapper: glslangValidator not found (set GLSLANG_VALIDATOR or brew install glslang)" >&2
+exit 127

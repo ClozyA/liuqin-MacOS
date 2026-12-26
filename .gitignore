@@ -1,0 +1,54 @@
+# ---------------------------------------------------------------------------
+# liuqin macOS 27.3 (mac001) source repository
+# Source, build scripts, patches and docs are tracked. Large build products,
+# downloaded IPSW/Mesa/feeds, local logs and reference checkouts are not.
+# ---------------------------------------------------------------------------
+
+# Build outputs / images / logs / release tarballs
+/images/
+/build/
+/logs/
+/releases/
+/shim/out/
+/core/UniXNU/out/
+/core/UniXNU/build/
+/core/UniXNU/.cache/
+/migration/build/
+/migration/.cache/
+
+# Generated / downloaded toolchains and reference checkouts
+/refs/
+/tools/ipsw
+/tools/ipsw.tar.gz
+/tools/manpages/
+/tools/llvm-root/
+/tools/lld-root/
+/tools/spirv-tools-src/
+/tools/spirv-tools-build/
+/tools/spirv-val
+
+# Upstream documentation sites (large, not needed to build)
+/core/UniXNU/docs/
+/migration/docs/
+/migration/backup-*/
+/migration/drivers/NativeMetal/target/
+
+# Local caches / binaries
+**/__pycache__/
+*.pyc
+*.pyo
+.DS_Store
+*.dbr
+*.img
+*.simg
+*.tar.xz
+*.log
+device/.cache/
+migration/drivers/*/target/
+core/UniXNU/drivers/DarwinBoot/**/build/
+core/UniXNU/kits/*/target/
+
+# Local secrets / machine-specific config
+unixnu.local.toml
+local.toml
+.env

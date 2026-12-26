@@ -1,0 +1,14 @@
+#!/bin/sh
+# Prefer the real Homebrew if installed (this repo's tools/ dir is early in PATH).
+if [ -x /opt/homebrew/bin/brew ]; then exec /opt/homebrew/bin/brew "$@"; fi
+if [ -x /usr/local/bin/brew ]; then exec /usr/local/bin/brew "$@"; fi
+# Offline fallback: only `--prefix <formula>` is used by UniXNU scripts.
+HERE=$(cd "$(dirname "$0")" && pwd)
+case "$1 $2" in
+  "--prefix llvm") echo "$HERE/llvm-root" ;;
+  "--prefix lld") echo "$HERE/lld-root" ;;
+  "--prefix openssl@3"|"--prefix openssl") echo /usr ;;
+  "--prefix "*) echo "$HERE" ;;
+  install*) exit 0 ;;
+  *) exit 1 ;;
+esac

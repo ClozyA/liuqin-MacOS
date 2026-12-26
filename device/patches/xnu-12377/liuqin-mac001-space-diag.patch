@@ -1,0 +1,26 @@
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -9972,6 +9972,22 @@
+ 	kprintf("lqtrace: macOS Data firmlinks returned %d\n", error);
+ 	if (!error) native_owner_data_stage = 5;
+ 	if (!error) {
++		/* lqtrace: what the statfs/getattrlist shared-space path computes for / and Data after the Data mount. */
++		extern mount_t native_union_identity(mount_t);
++		mount_t root_mount = native_union_identity(rootvnode->v_mount);
++		if (vfs_update_vfsstat(root_mount, vfs_context_current(), VFS_KERNEL_EVENT) == 0) {
++			const struct vfsstatfs *rs = vfs_statfs(root_mount), *ds = vfs_statfs(data_mount);
++			kprintf("lqtrace: space root_blocks=%llu root_free=%llu root_avail=%llu root_bsize=%u root_free_mib=%llu "
++			    "data_blocks=%llu data_free=%llu data_avail=%llu data_bsize=%u data_free_mib=%llu\n",
++			    (unsigned long long)rs->f_blocks, (unsigned long long)rs->f_bfree,
++			    (unsigned long long)rs->f_bavail, rs->f_bsize,
++			    (unsigned long long)(rs->f_bavail / ((1024ULL * 1024ULL) / (rs->f_bsize ? rs->f_bsize : 4096))),
++			    (unsigned long long)ds->f_blocks, (unsigned long long)ds->f_bfree,
++			    (unsigned long long)ds->f_bavail, ds->f_bsize,
++			    (unsigned long long)(ds->f_bavail / ((1024ULL * 1024ULL) / (ds->f_bsize ? ds->f_bsize : 4096))));
++		}
++	}
++	if (!error) {
+ 		/* The root is the read-only system volume and its Data volume is mounted (kern_newsysctl.c). */
+ 		extern volatile int native_owner_rosv_state;
+ 		native_owner_rosv_state = 2;

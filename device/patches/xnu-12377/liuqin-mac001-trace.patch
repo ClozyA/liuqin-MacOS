@@ -1,0 +1,479 @@
+--- a/bsd/kern/bsd_init.c
++++ b/bsd/kern/bsd_init.c
+@@ -325,6 +325,20 @@
+ 
+ kern_return_t bsd_autoconf(void);
+ void bsd_utaskbootstrap(void);
++volatile unsigned int lq_kernel_stage = 0;
++volatile unsigned int lq_storage_stage = 0;
++void (*lq_kernel_marker_hook)(unsigned) = 0;
++void (*lq_storage_marker_hook)(unsigned) = 0;
++void lq_stage_set(unsigned stage)
++{
++	lq_kernel_stage = stage;
++	if (lq_kernel_marker_hook) lq_kernel_marker_hook(stage);
++}
++void lq_storage_set(unsigned stage)
++{
++	lq_storage_stage = stage;
++	if (lq_storage_marker_hook) lq_storage_marker_hook(stage);
++}
+ 
+ #if CONFIG_DEV_KMEM
+ extern void dev_kmem_init(void);
+@@ -798,6 +812,7 @@
+ 	extern void native_source_storage_start(void) __attribute__((weak_import));
+ 	if (&native_source_storage_start)
+ 		native_source_storage_start();
++	kprintf("lqtrace: source storage returned\n");
+ #if DEVELOPMENT || DEBUG
+ 	extern void boot_log_checkpoint(const char *) __attribute__((weak_import));
+ 	if (&boot_log_checkpoint) boot_log_checkpoint("bsd-apfs-load");
+@@ -814,10 +829,14 @@
+ 		}
+ 	}
+ 	if (&boot_log_checkpoint) boot_log_checkpoint("bsd-mobile-graphics-load");
++	kprintf("lqtrace: mobile graphics probe enter\n");
+ 	native_mobile_graphics_load_probe();
++	kprintf("lqtrace: mobile graphics probe returned\n");
+ 	if (&boot_log_checkpoint) boot_log_checkpoint("bsd-mobile-graphics-ready");
+ 	if (&boot_log_checkpoint) boot_log_checkpoint("bsd-iogpu-load");
++	kprintf("lqtrace: iogpu probe enter\n");
+ 	native_iogpu_load_probe();
++	kprintf("lqtrace: iogpu probe returned\n");
+ 	if (&boot_log_checkpoint) boot_log_checkpoint("bsd-iogpu-ready");
+ #if defined(XNU_ADRENO_FIRMWARE_PROBE) && XNU_ADRENO_FIRMWARE_PROBE
+ 	extern void native_adreno_firmware_probe(void);
+@@ -950,7 +969,10 @@
+ #endif
+ 
+ 	bsd_init_kprintf("calling bsd_autoconf\n");
++	kprintf("lqtrace: bsd_autoconf call enter\n");
+ 	bsd_autoconf();
++	kprintf("lqtrace: bsd_autoconf call returned\n");
++	lq_stage_set(191);
+ 
+ #if CONFIG_DTRACE
+ 	dtrace_postinit();
+@@ -969,6 +991,7 @@
+ #if NLOOP > 0
+ 	bsd_init_kprintf("calling loopattach\n");
+ 	loopattach();                   /* XXX */
++	lq_stage_set(192);
+ #endif
+ #if NGIF
+ 	/* Initialize gif interface (after lo0) */
+@@ -984,6 +1007,7 @@
+ 	/* Register the built-in dlil ethernet interface family */
+ 	bsd_init_kprintf("calling ether_family_init\n");
+ 	ether_family_init();
++	lq_stage_set(193);
+ #endif /* ETHER */
+ 
+ #if NETWORKING
+@@ -1026,6 +1050,7 @@
+ 	 */
+ 	bsd_init_kprintf("calling net_init_run\n");
+ 	net_init_run();
++	lq_stage_set(194);
+ #if DEVELOPMENT || DEBUG
+ 	int ethernet = 0;
+ 	if (PE_parse_boot_argn("ethernet", &ethernet, sizeof(ethernet)) && ethernet == 1) {
+@@ -1036,7 +1061,9 @@
+ #endif /* NETWORKING */
+ 
+ 	bsd_init_kprintf("calling inittodr\n");
++	lq_stage_set(195);
+ 	inittodr(0);
++	lq_stage_set(196);
+ 
+ 	/* Mount the root file system. */
+ 	while (TRUE) {
+@@ -1050,8 +1077,14 @@
+ 
+ 		bsd_init_kprintf("vfs_mountroot\n");
+ 		boot_progress_stage("vfs_mountroot enter");
+-		if (0 == (err = vfs_mountroot())) {
++		kprintf("lqtrace: vfs_mountroot enter\n");
++		lq_stage_set(197);
++		err = vfs_mountroot();
++		lq_stage_set(198);
++		kprintf("lqtrace: vfs_mountroot returned %d\n", err);
++		if (0 == err) {
+ 			boot_progress_stage("vfs_mountroot mounted; authentication pending");
++			kprintf("lqtrace: root mounted, device %s\n", rootdevice);
+ 			break;
+ 		}
+ 		rootdevice[0] = '\0';
+@@ -1074,6 +1107,7 @@
+ 	IOSecureBSDRoot(rootdevice);
+ 
+ 	mountlist.tqh_first->mnt_flag |= MNT_ROOTFS;
++	lq_stage_set(199);
+ 
+ 	bsd_init_kprintf("calling VFS_ROOT\n");
+ 	/* Get the vnode for '/'.  Set fdp->fd_fd.fd_cdir to reference it. */
+@@ -1235,12 +1269,17 @@
+ 
+ 	/* Initialize signal state for process 0. */
+ 	bsd_init_kprintf("calling siginit\n");
++	lq_stage_set(200);
+ 	siginit(kernproc);
++	lq_stage_set(201);
+ 
+ 	bsd_init_kprintf("calling bsd_utaskbootstrap\n");
+ 	bsd_utaskbootstrap();
++	lq_stage_set(202);
++	kprintf("lqtrace: calling load_init_program\n");
+ 
+ 	pal_kernel_announce();
++	lq_stage_set(203);
+ 
+ 	bsd_init_kprintf("calling mountroot_post_hook\n");
+ 
+@@ -1321,16 +1360,21 @@
+ #endif
+ 
+ 	bsd_init_kprintf("bsd_do_post - done");
++	kprintf("lqtrace: bsd_do_post call load_init_program\n");
+ 
+ 	load_init_program(p);
++	lq_stage_set(215);
++	kprintf("lqtrace: load_init_program returned\n");
+ 	lock_trace = 1;
+ }
+ 
+ kern_return_t
+ bsd_autoconf(void)
+ {
++	kprintf("lqtrace: bsd_autoconf enter\n");
+ 	kprintf("bsd_autoconf: calling kminit\n");
+ 	kminit();
++	kprintf("lqtrace: kminit returned\n");
+ 
+ 	/*
+ 	 * Early startup for bsd pseudodevices.
+@@ -1343,13 +1387,18 @@
+ 		}
+ 	}
+ 
++	kprintf("lqtrace: IOKitBSDInit enter\n");
+ 	kern_return_t result = IOKitBSDInit();
++	kprintf("lqtrace: IOKitBSDInit returned %d\n", result);
+ #if (DEVELOPMENT || DEBUG) && defined(XNU_NATIVE_LEGACY_DISPLAY) && XNU_NATIVE_LEGACY_DISPLAY
+ 	/* The original IOSurface personality requires the genuine IOBSD resource.
+ 	 * The default-off framebuffer instrument may start only after publication.
+ 	 */
+ 	extern void native_legacy_display_late_probe(void);
++	kprintf("lqtrace: late probe call enter\n");
+ 	native_legacy_display_late_probe();
++	kprintf("lqtrace: late probe call returned\n");
++	lq_stage_set(190);
+ #endif
+ 	return result;
+ }
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -198,6 +198,8 @@
+ #endif /* HAS_MTE */
+ 
+ extern boolean_t vm_darkwake_mode;
++extern void lq_stage_set(unsigned);
++extern volatile unsigned lq_mount_result;
+ 
+ /* enable crash reports on various exec failures */
+ static TUNABLE(bool, bootarg_execfailurereports, "execfailurecrashes", false);
+@@ -8228,8 +8230,11 @@
+ 	    native_verified_block_root_authorized(root_device);
+ 	if (!root_authorized) goto done;
+ 	native_owner_cache_stage = 1;
++	lq_stage_set(230);
++	kprintf("lqtrace: cache stage 1 device=%s\n", device_path);
+ 	if (!native_verified_block_volume_device(volume, &selected, device_path,
+ 	    sizeof(device_path))) goto done;
++	kprintf("lqtrace: cache volume device %s\n", device_path);
+ 	strlcpy(native_owner_cache_device_path, device_path, sizeof(native_owner_cache_device_path));
+ 	native_owner_cache_selected_device = selected;
+ 	native_owner_cache_stage = 2;
+@@ -8244,7 +8249,12 @@
+ 	    (error = copyout(device_path, spec, strlen(device_path) + 1)) != 0 ||
+ 	    (error = copyout(mount_data, request.data, sizeof(mount_data))) != 0) goto done;
+ 	native_owner_cache_stage = 3;
++	lq_stage_set(231);
++	kprintf("lqtrace: cache mount enter\n");
++	lq_mount_result = 255;
+ 	error = mount(p, &request, &result);
++	lq_stage_set(232);
++	kprintf("lqtrace: cache mount returned %d\n", error);
+ 	native_owner_cache_mount_status = error;
+ 	if (error) goto done;
+ 	native_owner_cache_stage = 4;
+@@ -9385,6 +9395,7 @@
+ 	native_owner_data_seed_base = base;
+ 	native_owner_data_seed_size = size;
+ 	native_owner_data_stage = 1;
++	kprintf("lqtrace: Data seed device=%s size=%llu\n", device_path, size);
+ 	strlcpy(native_owner_data_device_path, device_path, sizeof(native_owner_data_device_path));
+ 	uint8_t payload[0x150] = {0};
+ 	user64_addr_t spec = scratch + 0x160;
+@@ -9873,6 +9884,7 @@
+ static int
+ native_owner_macos_data_prepare(proc_t p, user_addr_t scratch)
+ {
++	lq_stage_set(220);
+ 	uint64_t base = 0, size = 0;
+ 	dev_t device = NODEV;
+ 	int error = EINVAL;
+@@ -9894,6 +9906,7 @@
+ 	native_owner_data_seed_base = base;
+ 	native_owner_data_seed_size = size;
+ 	native_owner_data_stage = 1;
++	kprintf("lqtrace: Data seed device=%s size=%llu\n", device_path, size);
+ 	strlcpy(native_owner_data_device_path, device_path, sizeof(native_owner_data_device_path));
+ 	uint8_t payload[0x150] = {0};
+ 	user64_addr_t spec = scratch + 0x160;
+@@ -9912,10 +9925,16 @@
+ 	    (error = copyout(device_path, spec, strlen(device_path) + 1)) ||
+ 	    (error = copyout(payload, request.data, sizeof(payload)))) goto done;
+ 	native_owner_data_stage = 2;
++	lq_stage_set(221);
++	kprintf("lqtrace: macOS Data mount enter\n");
+ 	error = mount(p, &request, &result);
++	lq_stage_set(222);
++	kprintf("lqtrace: macOS Data mount returned %d\n", error);
+ 	if (error) goto done;
+ 	native_owner_data_stage = 3;
+ 	error = vnode_lookup(NATIVE_OWNER_DATA_MOUNT_POINT, 0, &data_root, vfs_context_current());
++	lq_stage_set(223);
++	kprintf("lqtrace: macOS Data lookup returned %d\n", error);
+ 	if (error) goto done;
+ 	mount_t data_mount = vnode_mount(data_root);
+ 	vnode_t device_node = vfs_devvp(data_mount);
+@@ -9926,7 +9945,11 @@
+ 	if (actual != device || (vfs_flags(data_mount) & MNT_RDONLY) ||
+ 	    strcmp(vfs_statfs(data_mount)->f_fstypename, "apfs")) error = EINVAL;
+ 	if (!error) native_owner_data_stage = 4;
++	lq_stage_set(224);
++	kprintf("lqtrace: macOS Data firmlinks enter\n");
+ 	if (!error) error = native_owner_data_firmlinks(vfs_context_current());
++	lq_stage_set(225);
++	kprintf("lqtrace: macOS Data firmlinks returned %d\n", error);
+ 	if (!error) native_owner_data_stage = 5;
+ 	if (!error) {
+ 		/* The root is the read-only system volume and its Data volume is mounted (kern_newsysctl.c). */
+@@ -9941,7 +9964,11 @@
+ #endif
+ 	if (!error) native_owner_macos_gpu_addon(p, scratch);
+ 	if (!error) native_owner_macos_addon_sbin(p, scratch);
++	lq_stage_set(226);
++	kprintf("lqtrace: macOS Data cryptex/addon enter\n");
+ 	if (!error) native_owner_macos_boot_shims(p, scratch);
++	lq_stage_set(227);
++	kprintf("lqtrace: macOS Data layers done error=%d\n", error);
+ 	if (!error) native_gpu_addon_release();
+ done:
+ 	if (data_root) vnode_put(data_root);
+@@ -9953,6 +9980,7 @@
+ static int
+ load_init_program_at_path(proc_t p, user_addr_t scratch_addr, const char* path, user_addr_t envp)
+ {
++	lq_stage_set(233);
+ 	int retval[2];
+ 	int error;
+ 	struct execve_args init_exec_args;
+@@ -10033,7 +10061,10 @@
+ 	 */
+ 	set_security_token(p, proc_ucred_unsafe(p));
+ 
+-	return execve(p, &init_exec_args, retval);
++	lq_stage_set(234);
++	error = execve(p, &init_exec_args, retval);
++	lq_stage_set(235);
++	return error;
+ }
+ 
+ static const char * init_programs[] = {
+@@ -10079,6 +10110,8 @@
+ load_init_program(proc_t p)
+ {
+ 	boot_progress_stage("load_init_program enter");
++	kprintf("lqtrace: load_init_program enter\n");
++	lq_stage_set(204);
+ 	uint32_t i;
+ 	int error;
+ 	vm_map_t map = current_map();
+@@ -10095,15 +10128,27 @@
+ 	user_addr_t init_envp = USER_ADDR_NULL;
+ #if defined(XNU_OWNER_CACHE_MOUNT) && XNU_OWNER_CACHE_MOUNT
+ 	boot_progress_stage("SystemOS mount enter");
++	kprintf("lqtrace: SystemOS cache_prepare enter\n");
++	lq_stage_set(205);
+ 	int cache_error = native_owner_cache_prepare(p, (user_addr_t)scratch_addr, &init_envp);
++	lq_stage_set(206U | (((unsigned)cache_error & 255U) << 8) |
++	    ((unsigned)native_owner_cache_stage << 16) | (lq_mount_result << 24));
++	kprintf("lqtrace: SystemOS cache_prepare returned %d\n", cache_error);
+ 	boot_progress_stage("SystemOS mount returned");
+-	if (cache_error) panic("%s", native_owner_cache_diagnostic());
++	if (cache_error) {
++		lq_stage_set(251);
++		panic("%s", native_owner_cache_diagnostic());
++	}
+ #endif
+ #if defined(XNU_OWNER_DATA_MOUNT) && XNU_OWNER_DATA_MOUNT
+ 	boot_progress_stage("Data mount enter");
+ #if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+ 	(void)native_owner_data_prepare;
++	kprintf("lqtrace: macOS Data prepare enter\n");
++	lq_stage_set(207);
+ 	int data_error = native_owner_macos_data_prepare(p, (user_addr_t)scratch_addr);
++	lq_stage_set(208);
++	kprintf("lqtrace: macOS Data prepare returned %d\n", data_error);
+ #else
+ 	int data_error = native_owner_data_prepare(p, (user_addr_t)scratch_addr);
+ #endif
+@@ -10128,6 +10173,7 @@
+ #if CONFIG_MEMORYSTATUS
+ 	(void) memorystatus_init_at_boot_snapshot();
+ #endif /* CONFIG_MEMORYSTATUS */
++	lq_stage_set(209);
+ 
+ #if (DEBUG || DEVELOPMENT) && defined(XNU_NATIVE_AIR_INIT) && XNU_NATIVE_AIR_INIT
+ 	int offline_air = 0;
+@@ -10172,9 +10218,12 @@
+ #endif
+ 
+ 	error = ENOENT;
++	lq_stage_set(210);
+ 	for (i = 0; i < sizeof(init_programs) / sizeof(init_programs[0]); i++) {
+ 		printf("load_init_program: attempting to load %s\n", init_programs[i]);
++		lq_stage_set(211);
+ 		error = load_init_program_at_path(p, (user_addr_t)scratch_addr, init_programs[i], init_envp);
++		lq_stage_set(212);
+ 		if (!error) {
+ 			return;
+ 		} else if (error != ENOENT) {
+--- a/bsd/vfs/vfs_syscalls.c
++++ b/bsd/vfs/vfs_syscalls.c
+@@ -152,6 +152,10 @@
+ #include <security/mac.h>
+ #include <security/mac_framework.h>
+ #endif
++
++extern void lq_stage_set(unsigned);
++extern void lq_storage_set(unsigned);
++volatile unsigned lq_mount_result = 255;
+ 
+ #if CONFIG_FSE
+ #define GET_PATH(x) \
+@@ -962,6 +966,7 @@
+ 	if (error) {
+ 		return error;
+ 	}
++	lq_stage_set(236);
+ 
+ retry:
+ 	/*
+@@ -979,6 +984,7 @@
+ 	need_nameidone = 1;
+ 	vp = nd.ni_vp;
+ 	pvp = nd.ni_dvp;
++	lq_stage_set(237);
+ 
+ #ifdef CONFIG_IMGSRC_ACCESS
+ 	/* Mounting image source cannot be batched with other operations */
+@@ -1104,8 +1110,10 @@
+ #endif
+ 	}
+ 
++	lq_stage_set(238);
+ 	error = mount_common(fstypename, pvp, vp, &nd.ni_cnd, uap->data, flags, 0,
+ 	    labelstr, ctx);
++	lq_stage_set(239);
+ 
+ out:
+ 
+@@ -1155,6 +1163,7 @@
+     struct componentname *cnp, user_addr_t fsmountargs, int flags, uint32_t internal_flags,
+     char *labelstr, vfs_context_t ctx)
+ {
++	lq_stage_set(240);
+ #if !CONFIG_MACF
+ #pragma unused(labelstr)
+ #endif
+@@ -1344,6 +1353,7 @@
+ 		error = ENODEV;
+ 		goto out1;
+ 	}
++	lq_stage_set(241);
+ 
+ 	/*
+ 	 * VFC_VFSLOCALARGS is not currently supported for kernel mounts,
+@@ -1360,6 +1370,7 @@
+ 	if (error != 0) {
+ 		goto out1;
+ 	}
++	lq_stage_set(242);
+ 
+ 	/*
+ 	 * Upon successful of prepare_coveredvp(), VMOUNT is set for the covered vp.
+@@ -1394,6 +1405,7 @@
+ 	mount_lock_init(mp);
+ 	lck_rw_lock_exclusive(&mp->mnt_rwlock);
+ 	is_rwlock_locked = TRUE;
++	lq_stage_set(243);
+ 	mp->mnt_op = vfsp->vfc_vfsops;
+ 	mp->mnt_vtable = vfsp;
+ 	//mp->mnt_stat.f_type = vfsp->vfc_typenum;
+@@ -1579,6 +1591,7 @@
+ 			strlcpy(mp->mnt_vfsstat.f_mntfromname, nd.ni_cnd.cn_pnbuf, MAXPATHLEN);
+ 			nameidone(&nd);
+ 		}
++		lq_stage_set(244);
+ 		/* On first mount, preflight and open device */
+ 		if (devpath && ((flags & MNT_UPDATE) == 0)) {
+ 			if ((error = vnode_ref(devvp))) {
+@@ -1599,14 +1612,16 @@
+ 				error = EBUSY;
+ 				goto out3;
+ 			}
++			lq_stage_set(245);
+ 			if ((error = VNOP_FSYNC(devvp, MNT_WAIT, ctx))) {
+ 				error = ENOTBLK;
+ 				goto out3;
+ 			}
++			lq_stage_set(246);
+ 			if ((error = buf_invalidateblks(devvp, BUF_WRITE_DATA, 0, 0))) {
+ 				goto out3;
+ 			}
+-
++			lq_stage_set(247);
+ 			ronly = (mp->mnt_flag & MNT_RDONLY) != 0;
+ #if CONFIG_MACF
+ 			error = mac_vnode_check_open(ctx,
+@@ -1619,6 +1634,7 @@
+ 			if ((error = VNOP_OPEN(devvp, ronly ? FREAD : FREAD | FWRITE, ctx))) {
+ 				goto out3;
+ 			}
++			lq_stage_set(248);
+ 
+ 			mp->mnt_devvp = devvp;
+ 			device_vnode = devvp;
+@@ -1672,6 +1688,8 @@
+ 		}
+ 	}
+ #endif
++	lq_stage_set(249);
++	lq_storage_set(0);
+ 	/*
+ 	 * Mount the filesystem.  We already asserted that internal_flags
+ 	 * cannot have more than one mount-by-role bit set.
+@@ -1785,7 +1803,9 @@
+ #endif
+ 	} else {
+ 		error = VFS_MOUNT(mp, device_vnode, fsmountargs, ctx);
++		lq_mount_result = (unsigned)error;
+ 	}
++	lq_stage_set(250);
+ 
+ 	if (flags & MNT_UPDATE) {
+ 		if (mp->mnt_kern_flag & MNTK_WANTRDWR) {
