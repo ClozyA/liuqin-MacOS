@@ -44,16 +44,16 @@ def skip_file(path: Path) -> bool:
 
 def add(tf: tarfile.TarFile, path: Path, arc: str, include_git: bool) -> None:
     rel = path.relative_to(ROOT).as_posix()
-    if rel != '.' and any(rel == p or rel.startswith(p + '/') for p in SKIP_PATHS):
+    in_git = include_git and (rel == '.git' or rel.startswith('.git/'))
+    if not in_git and rel != '.' and any(rel == p or rel.startswith(p + '/') for p in SKIP_PATHS):
         return
     if path.is_dir():
-        if path.name in SKIP_DIRS:
-            if not (include_git and rel == '.git'):
-                return
+        if not in_git and path.name in SKIP_DIRS:
+            return
         for child in sorted(path.iterdir()):
             add(tf, child, f'{arc}/{child.name}' if arc else child.name, include_git)
     elif path.is_file() or path.is_symlink():
-        if skip_file(path):
+        if not in_git and skip_file(path):
             return
         tf.add(path, arcname=arc, recursive=False)
 
