@@ -14,9 +14,9 @@ import tarfile
 
 ROOT = Path(__file__).resolve().parents[1]
 INCLUDE = [
-    'README.md', 'AGENTS.md', '.gitignore', 'env.sh', 'docs', 'firmware',
+    'README.md', 'AGENTS.md', '.gitignore', 'env.sh', 'kernelcache.path', 'docs', 'firmware',
     'shim', 'shim-tools', 'scripts', 'patches', 'device',
-    'core/UniXNU', 'core/ionetworking', 'core/mac-inputs', 'migration', 'tools',
+    'core/device', 'core/UniXNU', 'core/ionetworking', 'core/mac-inputs', 'migration', 'tools',
 ]
 # Directory basenames never included anywhere (except .git when --with-git).
 SKIP_DIRS = {'.git', '.cache', '__pycache__', 'node_modules'}
